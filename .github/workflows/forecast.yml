@@ -38,5 +38,7 @@ jobs:
           git add models/random_forest.joblib models/xgboost.joblib models/training_info.json site/model_forecasts/latest.json
           if ! git diff --staged --quiet; then
             git commit -m "Refresh seven-location RF and XGBoost forecasts"
-            git push
+            git fetch origin main
+            git rebase origin/main
+            git push origin HEAD:main
           fi
