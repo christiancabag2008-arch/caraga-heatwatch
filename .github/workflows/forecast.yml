@@ -1,0 +1,36 @@
+name: Update live RF and XGBoost forecasts
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 22,10 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: heatwatch-forecasts
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - name: Install forecasting dependencies
+        run: pip install -r requirements.txt
+      - name: Run Random Forest and XGBoost forecast pipeline
+        run: python pipeline/generate_forecasts.py
+      - name: Commit updated forecasts and model artifacts
+        run: |
+          git config user.name "heatwatch-forecast-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add models/random_forest.joblib models/xgboost.joblib models/training_info.json site/model_forecasts/latest.json
+          if ! git diff --staged --quiet; then
+            git commit -m "Refresh seven-location RF and XGBoost forecasts"
+            git push
+          fi
