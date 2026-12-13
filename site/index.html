@@ -33,7 +33,7 @@
 <div class="app"><aside class="sidebar">
 <div class="brand"><div class="brand-icon">☀</div><div><h2>Caraga HeatWatch</h2><small>RESEARCH DASHBOARD</small></div></div>
 <div><label for="snap">FORECAST SNAPSHOT</label><select id="snap"></select></div>
-<div><label for="model">PREDICTION MODEL</label><select id="model"><option value="xgb">XGBoost V2</option><option value="rf">Random Forest V2</option></select></div>
+<div><label for="model">PREDICTION MODEL</label><select id="model"><option value="both" selected>RF vs XGBoost</option><option value="rf">Random Forest</option><option value="xgb">XGBoost</option></select></div>
 <div><label>FORECAST HORIZON</label><div class="chiprow" id="horizon"></div></div>
 <div class="locbox"><label>📍 SELECT LOCATIONS</label><div id="loccheck"></div><button id="alllocs" class="button" style="margin-top:6px">Select all 7 locations</button></div>
 <div class="sidebar-note"><label>IMPORT NEW RESULTS</label><input type="file" accept=".csv,text/csv" id="importCsv" title="Load exported Caraga HeatWatch forecast CSV"/><p class="mini">Load newer V2 model forecast CSVs anytime. This HTML reads saved predictions; it cannot train the models.</p><p class="mini"><b>Research prototype.</b> Predicted heat index is not an official PAGASA advisory.</p></div>
@@ -45,7 +45,7 @@
 
 </div>
 <section class="panel active" id="panel-overview">
- <div class="sectionline"><h2>🤖 Current Random Forest + XGBoost predictions</h2><p id="liveChecked">Checking latest model forecast…</p></div>
+ <div class="sectionline"><h2 id="hwLiveTitle">🤖 Current Random Forest + XGBoost predictions</h2><p id="liveChecked">Checking latest model forecast…</p></div>
 
  <div class="card">
   <div class="hw-live-toolbar"><div><h3 style="margin:0 0 5px">Automatic RF + XGBoost forecasts</h3><p class="subtle" id="hwLiveStatus" role="status" aria-live="polite" style="margin:0">Loading the latest model prediction file…</p></div>
@@ -73,7 +73,7 @@
 'use strict';
 const DATA = JSON.parse(document.getElementById('DATA_JSON').textContent);
 const MODELS={rf:{key:4,name:'Random Forest V2',color:'#198c49'},xgb:{key:5,name:'XGBoost V2',color:'#327aec'}};
-let S={issue:Object.keys(DATA.snapshots).sort().at(-1),model:'xgb',hours:120,locations:['butuan_city'],tab:'overview',forecastOverlay:false};
+let S={issue:Object.keys(DATA.snapshots).sort().at(-1),model:'xgb',liveModel:'both',hours:120,locations:['butuan_city'],tab:'overview',forecastOverlay:false};
 const el=id=>document.getElementById(id);
 const safe=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const fm=(n,d=1)=>Number.isFinite(Number(n))?Number(n).toFixed(d):'—';
@@ -152,7 +152,7 @@ function parseCSV(text){text=text.replace(/^\uFEFF/,'');const lines=text.split(/
 function importForecast(text){const data=parseCSV(text),required=['location','issue_datetime_pht','target_datetime_pht','lead_hour','random_forest_heat_index_c','xgboost_heat_index_c'];if(!data.length)throw Error('The uploaded CSV contains no forecast rows');for(let f of required)if(!(f in data[0]))throw Error('Missing required column '+f);let groups={};for(let r of data){if(!DATA.locations[r.location])continue;let issue=r.issue_datetime_pht.slice(0,10),n=Number(r.lead_hour);if(!(n>=1&&n<=120))continue;let rf=Number(r.random_forest_heat_index_c),xgb=Number(r.xgboost_heat_index_c);if(!Number.isFinite(rf)||!Number.isFinite(xgb))continue;(groups[issue]??=[]).push([r.location,r.target_datetime_pht,n,Number(r.forecast_day)||Math.ceil(n/24),rf,xgb])}let valid=Object.entries(groups).filter(([d,rs])=>rs.length>=120);if(!valid.length)throw Error('No valid 120-hour compatible location forecasts found');for(let [d,rs] of valid)DATA.snapshots[d]=rs;S.issue=valid.sort((a,b)=>a[0].localeCompare(b[0])).at(-1)[0];toast(`Imported ${valid.length} snapshot(s); latest ${S.issue}`);render()}
 function verify(text){let list=parseCSV(text);if(!list.length)throw Error('No reference rows found');for(let c of ['location','datetime'])if(!(c in list[0]))throw Error('Missing '+c);const map=new Map();for(let r of list){let v=('heat_index' in r&&r.heat_index!=='')?Number(r.heat_index):hi(r.temperature_2m,r.relative_humidity_2m);if(Number.isFinite(v))map.set(r.location+'|'+r.datetime.slice(0,16).replace('T',' '),v)}let pairs=[];for(let r of rows()){let actual=map.get(r[0]+'|'+r[1].slice(0,16).replace('T',' '));if(Number.isFinite(actual))pairs.push([r,actual])}if(!pairs.length){el('verifyOutput').innerHTML='<div class="error">No matching location + PHT target-time rows. Confirm timestamps and location slugs.</div>';return}let result=[];for(let [model,key] of [['Random Forest',4],['XGBoost',5]]){let err=pairs.map(([r,v])=>r[key]-v),y=pairs.map(([r,v])=>v),mu=av(y),se=y.reduce((a,v)=>a+(v-mu)**2,0),sse=err.reduce((a,v)=>a+v**2,0);result.push([model,fn(pairs.length),fm(av(err.map(Math.abs)),3),fm(Math.sqrt(av(err.map(e=>e*e))),3),fm(av(err),3),se?fm(1-sse/se,3):'—'])}el('verifyOutput').innerHTML=`<div class="success">Matched ${fn(pairs.length)} forecast rows with the uploaded reference file.</div><div style="margin-top:12px">${table(['Model','Matched','MAE °C','RMSE °C','Bias °C','R²'],result)}</div><p class="subtle">These statistics describe only the matched sample and depend on the source of the uploaded values; modeled ERA5 data are not independent station observations.</p>`}
 async function compareLive(loc){let dest=el('live-'+loc);if(!dest)return;dest.innerHTML='<div class="notice">Loading optional Open-Meteo forecast comparison…</div>';try{let [,lat,lon]=DATA.locations[loc];let url=`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,relative_humidity_2m&timezone=Asia%2FManila&forecast_days=7`;let response=await fetch(url);if(!response.ok)throw Error('Open-Meteo returned '+response.status);let json=await response.json(),open=new Map();for(let i=0;i<json.hourly.time.length;i++){let t=json.hourly.time[i],tc=json.hourly.temperature_2m[i],rh=json.hourly.relative_humidity_2m[i];if(Number.isFinite(tc)&&Number.isFinite(rh))open.set(t.slice(0,16).replace('T',' '),hi(tc,rh))}let arr=selectedRows({loc}).sort((a,b)=>a[2]-b[2]),points=arr.map(r=>({x:r[2],y:open.get(r[1].slice(0,16).replace('T',' '))??NaN})),valid=points.filter(r=>Number.isFinite(r.y));if(!valid.length)throw Error('No matching forecast hours. Select a recent snapshot for a valid live comparison.');dest.innerHTML=`<div style="margin-top:16px"><h3>Open-Meteo forecast-derived heat index (${valid.length} matched hours)</h3>${linechart([{name:'XGBoost V2',color:MODELS.xgb.color,values:arr.map(r=>({x:r[2],y:r[5]}))},{name:'Random Forest V2',color:MODELS.rf.color,values:arr.map(r=>({x:r[2],y:r[4]}))},{name:'Open-Meteo forecast-derived HI',color:'#12ad93',values:points}],{label:'Three separate forecast curves'})}<p class="subtle">Open-Meteo line uses today's available temperature and humidity forecasts, converted using NOAA/NWS heat-index procedure. It is not a historical forecast from the selected saved issuance date unless those times correspond, and it is not observed weather.</p></div>`}catch(error){dest.innerHTML=`<div class="error" style="margin-top:12px">${safe(error.message)} (Internet connection may be required.)</div>`}}
-function init(){sections();riskGuide();el('model').addEventListener('change',e=>{S.model=e.target.value;render()});el('snap').addEventListener('change',e=>{S.issue=e.target.value;render()});el('horizon').addEventListener('click',e=>{let b=e.target.closest('[data-hours]');if(b){S.hours=Number(b.dataset.hours);render()}});el('loccheck').addEventListener('change',e=>{const c=e.target.closest('[data-loc]');if(!c)return;S.locations=c.checked?[...new Set([...S.locations,c.dataset.loc])]:S.locations.filter(x=>x!==c.dataset.loc);render()});el('alllocs').addEventListener('click',()=>{S.locations=Object.keys(DATA.locations);render()});el('tabs').addEventListener('click',e=>{let button=e.target.closest('[data-tab]');if(!button)return;S.tab=button.dataset.tab;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t===button));document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+S.tab));render()});el('computeHI').addEventListener('click',calc);el('downloadAll').addEventListener('click',()=>download('caraga_heatwatch_'+S.issue+'_all.csv',csvContent(rows(),S.issue)));el('downloadSelected').addEventListener('click',()=>download('caraga_heatwatch_'+S.issue+'_'+S.hours+'h.csv',csvContent(selectedRows(),S.issue)));el('importCsv').addEventListener('change',async e=>{if(!e.target.files?.[0])return;try{importForecast(await e.target.files[0].text())}catch(error){toast('Import error: '+error.message)}e.target.value=''});el('verifyCsv').addEventListener('change',async e=>{if(!e.target.files?.[0])return;try{verify(await e.target.files[0].text())}catch(error){el('verifyOutput').innerHTML=`<div class="error">${safe(error.message)}</div>`}});render();calc()};init();
+function init(){sections();riskGuide();el('model').addEventListener('change',e=>{S.liveModel=e.target.value;if(S.liveModel!=='both')S.model=S.liveModel;render()});el('snap').addEventListener('change',e=>{S.issue=e.target.value;render()});el('horizon').addEventListener('click',e=>{let b=e.target.closest('[data-hours]');if(b){S.hours=Number(b.dataset.hours);render()}});el('loccheck').addEventListener('change',e=>{const c=e.target.closest('[data-loc]');if(!c)return;S.locations=c.checked?[...new Set([...S.locations,c.dataset.loc])]:S.locations.filter(x=>x!==c.dataset.loc);render()});el('alllocs').addEventListener('click',()=>{S.locations=Object.keys(DATA.locations);render()});el('tabs').addEventListener('click',e=>{let button=e.target.closest('[data-tab]');if(!button)return;S.tab=button.dataset.tab;document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t===button));document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+S.tab));el('model').value=S.tab==='overview'?S.liveModel:S.model;render()});el('computeHI').addEventListener('click',calc);el('downloadAll').addEventListener('click',()=>download('caraga_heatwatch_'+S.issue+'_all.csv',csvContent(rows(),S.issue)));el('downloadSelected').addEventListener('click',()=>download('caraga_heatwatch_'+S.issue+'_'+S.hours+'h.csv',csvContent(selectedRows(),S.issue)));el('importCsv').addEventListener('change',async e=>{if(!e.target.files?.[0])return;try{importForecast(await e.target.files[0].text())}catch(error){toast('Import error: '+error.message)}e.target.value=''});el('verifyCsv').addEventListener('change',async e=>{if(!e.target.files?.[0])return;try{verify(await e.target.files[0].text())}catch(error){el('verifyOutput').innerHTML=`<div class="error">${safe(error.message)}</div>`}});render();calc()};init();
 </script>
 <script id="heatwatch-current-model-predictions">
 /* Current operational-adaptation Random Forest + XGBoost results, NOT the Open-Meteo
@@ -165,6 +165,7 @@ function init(){sections();riskGuide();el('model').addEventListener('change',e=>
  if(!status||!grid||!refresh||!exportBtn)return;
  const INTERVAL=5*60*1000;
  const names=Object.keys(DATA.locations);
+ const liveTitle=get('hwLiveTitle');
  const state={data:null,byLoc:null,checkedAt:0,busy:false};
  const stamp=s=>fmtPHT(String(s||''));
  const fmt=x=>Number.isFinite(x)?x.toFixed(1):'—';
@@ -194,13 +195,18 @@ function init(){sections();riskGuide();el('model').addEventListener('change',e=>
  function draw(){
    if(!state.data||!state.byLoc)return;
    const issued=stamp(state.data.issue_datetime_pht);
+   const mode=S.liveModel||'both';
+   const showRf=mode==='rf'||mode==='both';
+   const showXgb=mode==='xgb'||mode==='both';
+   const modeLabel=mode==='rf'?'Random Forest':mode==='xgb'?'XGBoost':'Random Forest vs XGBoost';
+   if(liveTitle)liveTitle.textContent='🤖 Current '+modeLabel+' predictions';
    const issuedAt=new Date(String(state.data.issue_datetime_pht).replace(' ','T')+'+08:00');
    const ageHours=(Date.now()-issuedAt.getTime())/3600000;
    const stale=Number.isFinite(ageHours)&&ageHours>20;
    const warning=stale?'⚠ Last model issuance is over 20 hours old; a new forecast may be delayed. ':'';
    const lastCheck=new Intl.DateTimeFormat('en-PH',{timeZone:'Asia/Manila',hour:'numeric',minute:'2-digit'}).format(new Date(state.checkedAt));
    status.textContent=warning+'Model issue: '+issued+' · checked '+lastCheck+' PHT · page checks every 5 min';
-   checked.textContent=stale?'Last model forecast (delayed)':'RF + XGBoost · issued '+issued;
+   checked.textContent=stale?'Last '+modeLabel+' forecast (delayed)':modeLabel+' · issued '+issued;
    meta.innerHTML='<b>Issued:</b> '+safe(issued)+' · <b>Training:</b> '+safe(state.data.training_period||'See pipeline metadata')+' · <b>Input:</b> recent modeled weather. <b>Model:</b> new research adaptation, not original V2.';
    exportBtn.disabled=false;
    if(!S.locations.length){grid.innerHTML='<div class="empty">Select at least one location to view model predictions.</div>';return;}
@@ -216,23 +222,25 @@ function init(){sections();riskGuide();el('model').addEventListener('change',e=>
      for(let n=0;n<Math.ceil(S.hours/24);n++){
        const group=rows.filter(r=>r.lead>n*24&&r.lead<=(n+1)*24);
        if(!group.length)continue;
-       daily.push('<div class="hw-live-day"><b>Day '+(n+1)+'</b><small>'+safe(dayLabel(group[0].time))+'</small><strong style="color:#198c49">RF '+fmt(Math.max(...group.map(r=>r.rf)))+'°</strong><small style="color:#327aec;font-weight:800">XGB '+fmt(Math.max(...group.map(r=>r.xgb)))+'°</small></div>');
+       daily.push('<div class="hw-live-day"><b>Day '+(n+1)+'</b><small>'+safe(dayLabel(group[0].time))+'</small>'+
+      (showRf?'<strong style="color:#198c49">RF '+fmt(Math.max(...group.map(r=>r.rf)))+'°</strong>':'')+
+      (showXgb?'<small style="color:#327aec;font-weight:800">XGB '+fmt(Math.max(...group.map(r=>r.xgb)))+'°</small>':'')+'</div>');
      }
-     const chart=linechart([
-       {name:'Random Forest',color:MODELS.rf.color,values:rows.map(r=>({x:r.lead,y:r.rf}))},
-       {name:'XGBoost',color:MODELS.xgb.color,values:rows.map(r=>({x:r.lead,y:r.xgb}))}
-     ],{label:'Random Forest and XGBoost predicted heat index in Celsius for '+name,xticks:5});
+     const series=[];
+     if(showRf)series.push({name:'Random Forest',color:MODELS.rf.color,values:rows.map(r=>({x:r.lead,y:r.rf}))});
+     if(showXgb)series.push({name:'XGBoost',color:MODELS.xgb.color,values:rows.map(r=>({x:r.lead,y:r.xgb}))});
+     const chart=linechart(series,{label:modeLabel+' predicted heat index in Celsius for '+name,xticks:5});
      cards.push('<article class="card hw-live-card">'+
        '<div class="hw-live-toolbar"><h3>📍 '+safe(name)+'</h3><span class="hw-live-badge">'+rows.length+' model forecast hours</span></div>'+
        '<p class="subtle">Issued '+safe(issued)+' · targets '+safe(stamp(rows[0].time))+' through '+safe(stamp(rows.at(-1).time))+'</p>'+
        '<div class="hw-live-metrics">'+
-       '<div class="hw-live-num"><small>RF peak HI</small><b style="color:#198c49">'+fmt(peakRf.rf)+'°C</b></div>'+
-       '<div class="hw-live-num"><small>XGBoost peak HI</small><b style="color:#327aec">'+fmt(peakXgb.xgb)+'°C</b></div>'+
-       '<div class="hw-live-num"><small>Mean RF–XGB difference</small><b>'+fmt(rows.reduce((sum,r)=>sum+Math.abs(r.rf-r.xgb),0)/rows.length)+'°C</b></div></div>'+
-       '<p class="hw-live-caption"><span style="color:#198c49;font-weight:800">● Random Forest</span> &nbsp; <span style="color:#327aec;font-weight:800">● XGBoost</span> · Risk band at highest model peak: '+safe(risk(Math.max(peakRf.rf,peakXgb.xgb)))+' (educational only)</p>'+
+       (showRf?'<div class="hw-live-num"><small>RF peak HI</small><b style="color:#198c49">'+fmt(peakRf.rf)+'°C</b></div>':'')+
+       (showXgb?'<div class="hw-live-num"><small>XGBoost peak HI</small><b style="color:#327aec">'+fmt(peakXgb.xgb)+'°C</b></div>':'')+
+       (mode==='both'?'<div class="hw-live-num"><small>Mean RF–XGB difference</small><b>'+fmt(rows.reduce((sum,r)=>sum+Math.abs(r.rf-r.xgb),0)/rows.length)+'°C</b></div>':'')+'</div>'+
+       '<p class="hw-live-caption">'+(showRf?'<span style="color:#198c49;font-weight:800">● Random Forest</span>':'')+(mode==='both'?' &nbsp; ':'')+(showXgb?'<span style="color:#327aec;font-weight:800">● XGBoost</span>':'')+' · Risk band at highest selected model peak: '+safe(risk(mode==='rf'?peakRf.rf:mode==='xgb'?peakXgb.xgb:Math.max(peakRf.rf,peakXgb.xgb)))+' (educational only)</p>'+
        '<h4 style="margin:16px 0 5px">Machine-learning heat-index predictions (°C)</h4>'+chart+
        '<div class="hw-live-days">'+daily.join('')+'</div>'+
-       '<p class="hw-live-caption">Both curves are direct outputs of new trained RF/XGBoost models. They are experimental, unvalidated for operational warning use, and distinct from the original study models.</p></article>');
+       '<p class="hw-live-caption">Displayed '+(mode==='both'?'curves are':'curve is')+' from new trained '+modeLabel+' research-adaptation '+(mode==='both'?'models':'model')+'. These predictions are experimental, unvalidated for operational warning use, and distinct from the original RSTF V2 study models.</p></article>');
    }
    grid.innerHTML=cards.join('')||'<div class="empty">No valid model predictions for these locations.</div>';
  }
@@ -277,6 +285,7 @@ function init(){sections();riskGuide();el('model').addEventListener('change',e=>
  get('loccheck').addEventListener('change',draw);
  get('horizon').addEventListener('click',draw);
  get('alllocs').addEventListener('click',draw);
+ get('model').addEventListener('change',draw);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)load(false);});
  setInterval(()=>{if(!document.hidden)load(false);},INTERVAL);
  load(true);
