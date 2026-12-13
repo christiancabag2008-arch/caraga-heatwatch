@@ -35,7 +35,7 @@ jobs:
         run: |
           git config user.name "heatwatch-forecast-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add models/random_forest.joblib models/xgboost.joblib models/training_info.json site/model_forecasts/latest.json
+          git add -A -- models/random_forest.joblib models/xgboost.joblib models/training_info.json site/model_forecasts/
           if ! git diff --staged --quiet; then
             git commit -m "Refresh seven-location RF and XGBoost forecasts"
             git fetch origin main
