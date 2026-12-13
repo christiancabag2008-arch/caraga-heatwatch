@@ -22,10 +22,10 @@
 .hw-live-num small{display:block;font-size:10px;color:#61708b;margin-bottom:5px}
 .hw-live-num b{display:block;color:#25375e;font:800 clamp(17px,2.3vw,24px) 'Outfit','DM Sans',sans-serif}
 .hw-live-days{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:12px}
-.hw-live-day{border-radius:10px;padding:10px 5px;background:#f5f7ff;border:1px solid #e3e9f4;text-align:center}
+.hw-live-day{border-radius:10px;padding:10px 5px;background:var(--heat-bg,#f5f7ff);border:1px solid var(--heat-border,#e3e9f4);text-align:center;transition:background-color .15s}
 .hw-live-day b{display:block;font-size:11px;color:#4c6287}
 .hw-live-day strong{font:800 17px 'Outfit',sans-serif;color:#25375e}
-.hw-live-day small{display:block;color:#7484a3;font-size:10px}
+.hw-live-day small{display:block;color:#53647c;font-size:10px}.hw-live-day .hw-category{display:block;margin-top:8px;font-size:11px;font-weight:800;color:var(--heat-ink,#25375e)}.hw-heat-legend{display:flex;flex-wrap:wrap;gap:7px 13px;margin:7px 0 12px}.hw-heat-legend span{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#51617a}.hw-heat-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #abb6c8}
 .hw-live-caption{font-size:11px;line-height:1.7;color:#657791}
 .hw-live-badge{background:#e9f6f3;color:#167e6a;border:1px solid #c5e8df;padding:5px 9px;border-radius:999px;font-size:11px;font-weight:800}
 @media(max-width:800px){.hw-live-days{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -258,6 +258,19 @@ function init(){sections();riskGuide();el('model').addEventListener('change',e=>
  const stamp=s=>fmtPHT(String(s||''));
  const fmt=x=>Number.isFinite(x)?x.toFixed(1):'—';
  const risk=x=>x<27?'Below caution':x<33?'Caution':x<42?'Extreme caution':x<52?'Danger':'Extreme danger';
+  // PAGASA effect-based thresholds. Palette matches the official category color families
+  // but uses lighter, readable backgrounds for predicted (not observed) values.
+  function pagasaBand(x){
+    if(!Number.isFinite(x))return {label:'Unavailable',bg:'#f0f2f6',border:'#d9e0ea',ink:'#475569'};
+    if(x<27)return {label:'Below caution',bg:'#e6f5e9',border:'#9ed2ab',ink:'#206340'};
+    if(x<33)return {label:'Caution',bg:'#fff0ab',border:'#ecc963',ink:'#705500'};
+    if(x<42)return {label:'Extreme Caution',bg:'#ffdda4',border:'#efb45e',ink:'#804600'};
+    if(x<52)return {label:'Danger',bg:'#ffc0a3',border:'#ed8763',ink:'#8d301a'};
+    return {label:'Extreme Danger',bg:'#f6a4a8',border:'#d74c5b',ink:'#7f1529'};
+  }
+  const heatLegend='<div class="hw-heat-legend" aria-label="PAGASA heat-index category colors">'+
+    [[26,'Below 27°C'],[30,'Caution 27–32°C'],[37,'Extreme Caution 33–41°C'],[47,'Danger 42–51°C'],[53,'Extreme Danger 52°C+']]
+      .map(([value,label])=>'<span><i style="background:'+pagasaBand(value).bg+';border-color:'+pagasaBand(value).border+'"></i>'+label+'</span>').join('')+'</div>';
  const dayLabel=s=>String(s||'').slice(5,10);
  function parseForecast(json){
    if(!json||json.status!=='ok')throw Error((json&&json.message)||'The models have not generated a published forecast yet.');
@@ -311,9 +324,16 @@ function init(){sections();riskGuide();el('model').addEventListener('change',e=>
      for(let n=0;n<Math.ceil(S.hours/24);n++){
        const group=rows.filter(r=>r.lead>n*24&&r.lead<=(n+1)*24);
        if(!group.length)continue;
-       daily.push('<div class="hw-live-day"><b>Day '+(n+1)+'</b><small>'+safe(dayLabel(group[0].time))+'</small>'+
-      (showRf?'<strong style="color:#198c49">RF '+fmt(Math.max(...group.map(r=>r.rf)))+'°</strong>':'')+
-      (showXgb?'<small style="color:#327aec;font-weight:800">XGB '+fmt(Math.max(...group.map(r=>r.xgb)))+'°</small>':'')+'</div>');
+       const rfMax=Math.max(...group.map(r=>r.rf));
+       const xgbMax=Math.max(...group.map(r=>r.xgb));
+       // In comparison mode use the higher peak; in single-model mode use only that model.
+       const displayedPeak=mode==='rf'?rfMax:mode==='xgb'?xgbMax:Math.max(rfMax,xgbMax);
+       const band=pagasaBand(displayedPeak);
+       daily.push('<div class="hw-live-day" style="--heat-bg:'+band.bg+';--heat-border:'+band.border+';--heat-ink:'+band.ink+'">'+
+        '<b>Day '+(n+1)+'</b><small>'+safe(dayLabel(group[0].time))+'</small>'+
+        (showRf?'<strong style="color:#198c49">RF '+fmt(rfMax)+'°</strong>':'')+
+        (showXgb?'<small style="color:#327aec;font-weight:800">XGB '+fmt(xgbMax)+'°</small>':'')+
+        '<span class="hw-category">'+safe(band.label)+'</span></div>');
      }
      const series=[];
      if(showRf)series.push({name:'Random Forest',color:MODELS.rf.color,values:rows.map(r=>({x:r.lead,y:r.rf}))});
@@ -328,6 +348,8 @@ function init(){sections();riskGuide();el('model').addEventListener('change',e=>
        (mode==='both'?'<div class="hw-live-num"><small>Mean RF–XGB difference</small><b>'+fmt(rows.reduce((sum,r)=>sum+Math.abs(r.rf-r.xgb),0)/rows.length)+'°C</b></div>':'')+'</div>'+
        '<p class="hw-live-caption">'+(showRf?'<span style="color:#198c49;font-weight:800">● Random Forest</span>':'')+(mode==='both'?' &nbsp; ':'')+(showXgb?'<span style="color:#327aec;font-weight:800">● XGBoost</span>':'')+' · Risk band at highest selected model peak: '+safe(risk(mode==='rf'?peakRf.rf:mode==='xgb'?peakXgb.xgb:Math.max(peakRf.rf,peakXgb.xgb)))+' (educational only)</p>'+
        '<h4 style="margin:16px 0 5px">Machine-learning heat-index predictions (°C)</h4>'+chart+
+       '<h4 style="margin:15px 0 3px">📅 Five-day outlook · PAGASA heat-index categories</h4>'+heatLegend+
+       '<p class="hw-live-caption">Card colors follow PAGASA heat-index categories using the highest daily peak of the selected model'+(mode==='both'?'s':'')+'. Colors describe experimental predictions, not official heat warnings.</p>'+ 
        '<div class="hw-live-days">'+daily.join('')+'</div>'+
        '<p class="hw-live-caption">Displayed '+(mode==='both'?'curves are':'curve is')+' from new trained '+modeLabel+' research-adaptation '+(mode==='both'?'models':'model')+'. These predictions are experimental, unvalidated for operational warning use, and distinct from the original RSTF V2 study models.</p></article>');
    }
