@@ -292,6 +292,86 @@ def save_payload(payload):
     print(f'Wrote {len(payload["predictions"])} predictions to {SITE}',flush=True)
 
 
+
+def save_daily_history(payload):
+    """Preserve one actual model-forecast run per PHT calendar day, newest run wins.
+
+    History is based on predictions issued at the time: never replace missing
+    dates with reconstructed historical weather or make accuracy claims.
+    """
+    folder = SITE.parent
+    archive = folder / 'archive'
+    archive.mkdir(parents=True, exist_ok=True)
+    history_path = folder / 'history.json'
+    generated = datetime.fromisoformat(payload['generated_at_utc'].replace('Z', '+00:00'))
+    date_pht = generated.astimezone(PHT).date()
+    date_key = date_pht.isoformat()
+    grouped = {slug: [] for slug in LOCATIONS}
+    for record in payload['predictions']:
+        slug, target, lead, rf_val, xgb_val = record
+        if slug not in grouped:
+            raise ValueError('Unexpected location in daily archive: ' + slug)
+        grouped[slug].append(record)
+    per_location = {}
+    for slug, rows in grouped.items():
+        if len(rows) != 120 or sorted(int(r[2]) for r in rows) != list(range(1, 121)):
+            raise ValueError('Missing or duplicate forecast hours in archive for ' + slug)
+        peaks = {}
+        for hours in (24, 72, 120):
+            subset = [r for r in rows if int(r[2]) <= hours]
+            peaks[str(hours)] = {
+                'rf_peak_c': round(max(float(r[3]) for r in subset), 2),
+                'xgb_peak_c': round(max(float(r[4]) for r in subset), 2),
+            }
+        per_location[slug] = peaks
+    entry = {
+        'date_pht': date_key,
+        'generated_at_utc': payload['generated_at_utc'],
+        'issue_datetime_pht': payload['issue_datetime_pht'],
+        'archive_file': f'archive/{date_key}.json',
+        'model_identity': payload['model_identity'],
+        'prediction_rows': len(payload['predictions']),
+        'locations': per_location,
+    }
+    if history_path.exists():
+        existing = json.loads(history_path.read_text(encoding='utf-8'))
+        if existing.get('schema_version') != 1:
+            raise ValueError('Unrecognized daily history schema')
+        entries = {row['date_pht']: row for row in existing.get('days', [])}
+    else:
+        entries = {}
+    previous = entries.get(date_key)
+    if previous and previous.get('generated_at_utc', '') > payload['generated_at_utc']:
+        raise ValueError('Refusing to replace a newer archived forecast with an older run')
+    entries[date_key] = entry
+    cutoff = (date_pht - timedelta(days=29)).isoformat()
+    entries = {day: value for day, value in entries.items() if cutoff <= day <= date_key}
+
+    # Full original model outputs are archived as well as the compact 30-day summary.
+    full_path = archive / f'{date_key}.json'
+    temporary = full_path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(payload, separators=(',', ':'), ensure_ascii=False), encoding='utf-8')
+    temporary.replace(full_path)
+    manifest = {
+        'schema_version': 1,
+        'timezone': 'Asia/Manila',
+        'updated_at_utc': payload['generated_at_utc'],
+        'history_basis': 'Actual automatically generated forecasts, grouped by local run date',
+        'daily_peaks': 'Maximum predicted heat index for lead hours 1–24, 1–72, or 1–120, not observed weather',
+        'max_days': 30,
+        'days': sorted(entries.values(), key=lambda row: row['date_pht'], reverse=True),
+    }
+    temp_manifest = history_path.with_suffix('.tmp')
+    temp_manifest.write_text(json.dumps(manifest, separators=(',', ':'), ensure_ascii=False), encoding='utf-8')
+    temp_manifest.replace(history_path)
+
+    # Retain only the rolling 30-day files to limit repository size.
+    for old in archive.glob('????-??-??.json'):
+        if old.stem < cutoff or old.stem > date_key:
+            old.unlink()
+    print(f'Archived {date_key} PHT with {len(per_location)} locations; retained {len(entries)} saved days.', flush=True)
+
+
 def demo_data():
     """Synthetic offline test only; NEVER publish synthetic predictions as real weather."""
     rng = pd.date_range('2010-01-01','2010-04-20 23:00',freq='h')
@@ -332,6 +412,7 @@ def main():
             raise RuntimeError('Training feature order mismatch; retrain required')
     payload=forecast(fetch_recent_inputs(),rf,xgb,info)
     save_payload(payload)
+    save_daily_history(payload)
 
 
 if __name__=='__main__':
