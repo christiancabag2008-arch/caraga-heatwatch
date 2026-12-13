@@ -1,6 +1,12 @@
 name: Update live RF and XGBoost forecasts
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/forecast.yml'
+      - 'pipeline/**'
+      - 'requirements.txt'
   schedule:
     - cron: '17 22,10 * * *'
 permissions:
